@@ -19,7 +19,7 @@ import hudson.model.ItemGroup;
 import hudson.model.User;
 import hudson.security.ACL;
 import hudson.util.Secret;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +30,7 @@ import org.jenkinsci.plugins.azurekeyvaultplugin.AzureCredentialsProvider;
 import org.jenkinsci.plugins.azurekeyvaultplugin.AzureKeyVaultGlobalConfiguration;
 import org.jenkinsci.plugins.azurekeyvaultplugin.credentials.string.AzureSecretStringCredentials;
 import org.jenkinsci.plugins.azurekeyvaultplugin.credentials.usernamepassword.AzureUsernamePasswordCredentials;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.VaultCredential;
 import org.jenkinsci.plugins.azurekeyvaultplugin.provider.folder.FolderAzureCredentialsProvider.FolderAzureKeyVaultCredentialsProperty;
 import org.jenkinsci.plugins.azurekeyvaultplugin.provider.folder.FolderAzureCredentialsProvider.VaultKey;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
@@ -58,10 +59,10 @@ class FolderAzureCredentialsProviderTest {
     private static final String CHILD_VAULT = "https://child.vault.azure.net/";
     private static final String AZURE_CREDENTIAL_ID = "azure-sp";
 
-    private final Map<String, Map<String, IdCredentials>> vaults = new HashMap<>();
+    private final Map<String, List<VaultCredential>> vaults = new HashMap<>();
     private final AtomicInteger loads = new AtomicInteger();
-    private BiFunction<AzureBaseCredentials, VaultKey, Map<String, IdCredentials>> originalLoader;
-    private BiFunction<String, String, Map<String, IdCredentials>> originalGlobalLoader;
+    private BiFunction<AzureBaseCredentials, VaultKey, List<VaultCredential>> originalLoader;
+    private BiFunction<String, String, List<VaultCredential>> originalGlobalLoader;
 
     @BeforeEach
     void setUp() {
@@ -69,7 +70,7 @@ class FolderAzureCredentialsProviderTest {
         originalGlobalLoader = AzureCredentialsProvider.vaultLoader;
         FolderAzureCredentialsProvider.vaultLoader = (credential, key) -> {
             loads.incrementAndGet();
-            return vaults.getOrDefault(key.keyVaultURL(), Collections.emptyMap());
+            return vaults.getOrDefault(key.keyVaultURL(), List.of());
         };
         vault(PARENT_VAULT,
                 secret(CredentialsScope.GLOBAL, "shared", "from-parent"),
@@ -122,7 +123,7 @@ class FolderAzureCredentialsProviderTest {
     @Test
     void folderVaultWinsOverGlobalVaultThroughCredentialsProvider(JenkinsRule j) throws Exception {
         AzureCredentialsProvider.vaultLoader = (credentialID, keyVaultURL) ->
-                Map.of("shared", secret(CredentialsScope.GLOBAL, "shared", "from-global"));
+                List.of(global(secret(CredentialsScope.GLOBAL, "shared", "from-global")));
         AzureKeyVaultGlobalConfiguration global = AzureKeyVaultGlobalConfiguration.get();
         global.setCredentialID(AZURE_CREDENTIAL_ID);
         global.setKeyVaultURL("https://global.vault.azure.net/");
@@ -138,7 +139,7 @@ class FolderAzureCredentialsProviderTest {
     void foldersUsingTheSameVaultDoNotShareCredentials(JenkinsRule j) throws Exception {
         // same URL and credential ID, but each folder resolves the credential, and so the vault, for itself
         FolderAzureCredentialsProvider.vaultLoader = (credential, key) ->
-                Map.of("shared", secret(CredentialsScope.GLOBAL, "shared", "from-" + key.folderFullName()));
+                List.of(global(secret(CredentialsScope.GLOBAL, "shared", "from-" + key.folderFullName())));
         FreeStyleProject inA = folderWithVault(j.jenkins, "a", PARENT_VAULT).createProject(FreeStyleProject.class, "job");
         FreeStyleProject inB = folderWithVault(j.jenkins, "b", PARENT_VAULT).createProject(FreeStyleProject.class, "job");
 
@@ -150,7 +151,7 @@ class FolderAzureCredentialsProviderTest {
     void connectsWithTheAzureCredentialNearestTheFolder(JenkinsRule j) throws Exception {
         // the stub vault reports which Azure credential it was connected with
         FolderAzureCredentialsProvider.vaultLoader = (credential, key) ->
-                Map.of("identity", secret(CredentialsScope.GLOBAL, "identity", credential.getDescription()));
+                List.of(global(secret(CredentialsScope.GLOBAL, "identity", credential.getDescription())));
         Folder parent = folderWithVault(j.jenkins, "parent", PARENT_VAULT);
         addAzureCredential(parent, "parent");
         Folder child = parent.createProject(Folder.class, "child");
@@ -349,11 +350,11 @@ class FolderAzureCredentialsProviderTest {
     }
 
     private void vault(String url, IdCredentials... credentials) {
-        Map<String, IdCredentials> map = new HashMap<>();
-        for (IdCredentials credential : credentials) {
-            map.put(credential.getId(), credential);
-        }
-        vaults.put(url, map);
+        vaults.put(url, Arrays.stream(credentials).map(FolderAzureCredentialsProviderTest::global).toList());
+    }
+
+    private static VaultCredential global(IdCredentials credential) {
+        return new VaultCredential(credential, List.of(), credential.getId());
     }
 
     private static IdCredentials secret(CredentialsScope scope, String id, String value) {
