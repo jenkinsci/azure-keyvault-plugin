@@ -182,6 +182,19 @@ class FolderScopeTest {
     }
 
     @Test
+    void visibleToMatchesTagsAgainstTheContext() {
+        Map<String, String> scoped = Map.of(FolderScope.TAG, "team-a");
+
+        assertThat(FolderScope.visibleTo(scoped, "team-a"), is(true));
+        assertThat(FolderScope.visibleTo(scoped, "team-a/sub"), is(true));
+        assertThat(FolderScope.visibleTo(scoped, "team-ab"), is(false));
+        assertThat(FolderScope.visibleTo(scoped, null), is(false));
+        assertThat(FolderScope.visibleTo(Map.of(), null), is(true));
+        assertThat(FolderScope.visibleTo(null, null), is(true));
+        assertThat(FolderScope.visibleTo(Map.of(FolderScope.TAG, " , "), "team-a"), is(false));
+    }
+
+    @Test
     @WithJenkins
     void contextPathIsTheFolderOfTheContext(JenkinsRule j) throws Exception {
         MockFolder folder = j.createFolder("team-a");

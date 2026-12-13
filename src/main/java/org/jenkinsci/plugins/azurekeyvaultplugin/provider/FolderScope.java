@@ -124,6 +124,20 @@ public final class FolderScope {
     }
 
     /**
+     * @param contextPath see {@link #contextPath(ModelObject)}
+     * @return whether a secret with these tags is visible in the context, {@code false} if its {@value #TAG} tag is invalid
+     */
+    public static boolean visibleTo(@CheckForNull Map<String, String> tags, @CheckForNull String contextPath) {
+        List<String> folders;
+        try {
+            folders = foldersOf(tags == null ? Map.of() : tags, CredentialsScope.GLOBAL);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return matchLength(folders, contextPath) != NOT_VISIBLE;
+    }
+
+    /**
      * Logs each pair of tagged secrets that provide the same credential ID at the same folder level, see
      * {@link #tieWinner}. Meant to run once per load, as lookups resolve ties without a warning.
      */

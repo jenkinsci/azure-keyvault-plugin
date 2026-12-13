@@ -601,7 +601,13 @@ For untagged secrets with the same ID, the last secret that Key Vault lists wins
 When Jenkins fetches a secret value, it compares the `jenkins-folder` tag of the newest version with the tag it has cached. If they differ, Jenkins refuses to return the value until the cache refreshes. This also happens when you add a folder to the tag.
 The cache refreshes every 10 minutes, or at once with *Reload cache*.
 
-The `azureKeyVault` step and `withAzureKeyvault` do not check the tag. A job that can use the credential of the vault can read any secret with them.
+The `azureKeyVault` step and `withAzureKeyvault` also check the tag. When a job outside the listed folders reads the secret, the step fails with `Secret <name> is not available to <job full name>`.
+The step checks the tag in every vault it reads, also in a folder-level vault.
+With `version:` the step checks the tags of that version and of the latest version. The job must match both. The latest version holds the current folder list, so an old version without the tag does not bypass it.
+The latest version must also be readable. If the latest version is disabled, the read fails.
+
+The step check is best-effort. The real protection is that jobs can not use the identity of the vault.
+A job with its own Azure identity that can read the vault can read any secret with Azure tools, for example `az keyvault secret show`.
 
 Jobs can not use SYSTEM credentials. So if you give the global vault credential SYSTEM scope (`AZURE_KEYVAULT_SP_SCOPE=SYSTEM`, see the security notes below), `azureKeyVault` calls without `credentialID` and `withAzureKeyvault` calls without `credentialIDOverride` fail.
 In these pipelines, use `withCredentials` with the credential ID of the secret instead.
@@ -615,6 +621,7 @@ Security notes:
 - Tags belong to each secret version. If you rotate a secret with `az keyvault secret set` without `--tags`, the new version has no `jenkins-folder` tag and becomes visible everywhere. Always pass all tags. Also use the [label selector](#secret-labels): such a rotation then also drops `jenkins-label`, and the plugin skips the secret.
 - The plugin reads secrets referenced by `passphrase-id` or `password-id`, and Configuration as Code `${name}` references, by name. It does not check their own `jenkins-folder` tag.
 - Create the credential for the global vault with SYSTEM scope (`AZURE_KEYVAULT_SP_SCOPE=SYSTEM`), so jobs can not use it to read the vault directly.
+- SYSTEM scope does not protect a managed identity. The identity belongs to the machine, so any job that runs on that machine can use it to read the vault. Run jobs on agents that do not have this identity.
 - The tag is not an Azure permission. Any identity with read access to the vault can read all secrets.
 
 #### Folder scoped credentials
