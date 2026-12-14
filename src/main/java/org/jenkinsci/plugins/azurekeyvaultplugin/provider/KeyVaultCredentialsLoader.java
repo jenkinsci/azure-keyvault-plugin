@@ -110,7 +110,13 @@ public final class KeyVaultCredentialsLoader {
                 scope = CredentialsScope.SYSTEM;
             }
 
-            List<String> folders = FolderScope.foldersOf(tags, scope);
+            List<String> folders;
+            try {
+                folders = FolderScope.foldersOf(tags, scope);
+            } catch (IllegalArgumentException e) {
+                LOG.log(Level.WARNING, "Skipping secret {0}: {1}", new Object[] {id, e.getMessage()});
+                return null;
+            }
 
             // initial implementation didn't require a type
             if (tags.containsKey("username") && type.equals(DEFAULT_TYPE)) {

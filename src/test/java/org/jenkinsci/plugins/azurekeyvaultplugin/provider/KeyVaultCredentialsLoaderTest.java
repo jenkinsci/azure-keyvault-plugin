@@ -4,8 +4,12 @@ import com.azure.core.http.rest.PagedIterable;
 import com.azure.security.keyvault.secrets.SecretClient;
 import com.azure.security.keyvault.secrets.models.KeyVaultSecret;
 import com.azure.security.keyvault.secrets.models.SecretProperties;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 import org.jenkinsci.plugins.azurekeyvaultplugin.AzureKeyVaultException;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
@@ -18,6 +22,7 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -71,6 +76,37 @@ class KeyVaultCredentialsLoaderTest {
     void valueIsNotReturnedWhenFetchedVersionHasInvalidTag(JenkinsRule j) {
         SecretClient client = vault(Map.of(FolderScope.TAG, "team-a"), Map.of(FolderScope.TAG, ","));
         assertRejected(loadSingle(client));
+    }
+
+    @Test
+    @WithJenkins
+    void secretWithInvalidTagIsSkipped(JenkinsRule j) {
+        SecretClient client = vault(Map.of(FolderScope.TAG, ","), Map.of(FolderScope.TAG, ","));
+        List<LogRecord> records = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord logRecord) {
+                records.add(logRecord);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(KeyVaultCredentialsLoader.class.getName());
+        logger.addHandler(handler);
+        try {
+            assertTrue(KeyVaultCredentialsLoader.load(client, VAULT_URL).isEmpty());
+        } finally {
+            logger.removeHandler(handler);
+        }
+        assertEquals(1, records.size());
+        assertEquals("Skipping secret {0}: {1}", records.get(0).getMessage());
+        assertNull(records.get(0).getThrown());
     }
 
     private static void assertRejected(StringCredentials credential) {
