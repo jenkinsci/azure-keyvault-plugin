@@ -1,14 +1,12 @@
 package org.jenkinsci.plugins.azurekeyvaultplugin.provider;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
-import com.cloudbees.plugins.credentials.common.IdCredentials;
 import com.github.benmanes.caffeine.cache.CacheLoader;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.microsoft.azure.util.AzureBaseCredentials;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
-import java.util.Collections;
-import java.util.Map;
+import java.util.List;
 import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -46,22 +44,22 @@ public abstract class BaseAzureKeyVaultCredentialsProvider extends CredentialsPr
      *     rather than replacing them with none.</li>
      * </ul>
      */
-    protected static <K> CacheLoader<K, Map<String, IdCredentials>> credentialsLoader(
-            Function<K, Map<String, IdCredentials>> fetch) {
+    protected static <K> CacheLoader<K, VaultIndex> credentialsLoader(
+            Function<K, List<VaultCredential>> fetch) {
         return new CacheLoader<>() {
             @Override
-            public Map<String, IdCredentials> load(@NonNull K key) {
+            public VaultIndex load(@NonNull K key) {
                 try {
-                    return fetch.apply(key);
+                    return VaultIndex.of(fetch.apply(key));
                 } catch (RuntimeException e) {
                     LOG.log(Level.WARNING, "Error retrieving secrets from Azure KeyVault: " + e.getMessage(), e);
-                    return Collections.emptyMap();
+                    return VaultIndex.EMPTY;
                 }
             }
 
             @Override
-            public Map<String, IdCredentials> reload(@NonNull K key, @NonNull Map<String, IdCredentials> oldValue) {
-                return fetch.apply(key);
+            public VaultIndex reload(@NonNull K key, @NonNull VaultIndex oldValue) {
+                return VaultIndex.of(fetch.apply(key));
             }
         };
     }

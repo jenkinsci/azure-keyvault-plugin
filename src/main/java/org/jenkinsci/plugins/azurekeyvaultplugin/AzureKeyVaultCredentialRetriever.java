@@ -9,10 +9,12 @@ import com.microsoft.azure.util.AzureBaseCredentials;
 import com.microsoft.azure.util.AzureCredentials;
 import com.microsoft.azure.util.AzureImdsCredentials;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
+import hudson.model.Item;
 import hudson.model.Run;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.apache.commons.lang3.StringUtils;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.FolderScope;
 
 import static java.lang.String.format;
 
@@ -58,6 +60,12 @@ public class AzureKeyVaultCredentialRetriever {
                             client.getVaultUrl(),
                             e.getMessage()
                     ), e);
+        }
+    }
+
+    static void requireAvailableTo(KeyVaultSecret secret, Item item) {
+        if (!FolderScope.visibleTo(secret.getProperties().getTags(), FolderScope.contextPath(item))) {
+            throw new AzureKeyVaultException(format("Secret %s is not available to %s", secret.getName(), item.getFullName()));
         }
     }
 
