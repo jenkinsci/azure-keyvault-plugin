@@ -5,7 +5,9 @@ credentials:
         - azure:
             azureEnvironmentName: "Azure"
             clientId: "d63d9de6-5f7a-48c1-ac1d-e90d4f5e5dcc"
-            clientSecret: "not a real secret"
+            authentication:
+              clientSecret:
+                secret: "not a real secret"
             description: "An azure service principal"
             id: "service-principal"
             scope: GLOBAL
