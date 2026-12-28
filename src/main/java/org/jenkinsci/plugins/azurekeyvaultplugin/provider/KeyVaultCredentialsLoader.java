@@ -6,6 +6,7 @@ import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.common.IdCredentials;
 import com.google.common.annotations.VisibleForTesting;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -16,6 +17,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.jenkinsci.plugins.azurekeyvaultplugin.AzureKeyVaultException;
 import org.jenkinsci.plugins.azurekeyvaultplugin.credentials.AzureKeyVaultCredentialsAdapter;
 import org.jenkinsci.plugins.azurekeyvaultplugin.credentials.AzureKeyVaultSecretContext;
+import org.kohsuke.accmod.Restricted;
+import org.kohsuke.accmod.restrictions.NoExternalUse;
 
 /**
  * Turns the secrets in a Key Vault into Jenkins credentials, shared by the global and folder providers.
@@ -30,17 +33,19 @@ public final class KeyVaultCredentialsLoader {
     }
 
     /**
-     * Lists every secret in the vault and maps the ones Jenkins understands to credentials, keyed by credential ID.
+     * Lists every secret in the vault and maps the ones Jenkins understands to credentials.
+     * Several credentials can share an ID, see {@link FolderScope} for which one a context sees.
      *
      * @param keyVaultURL the vault URL, with a trailing slash (see {@link #normalizeKeyVaultURL(String)})
      */
-    public static Map<String, IdCredentials> load(SecretClient client, String keyVaultURL) {
+    @Restricted(NoExternalUse.class)
+    public static List<VaultCredential> load(SecretClient client, String keyVaultURL) {
         String configuredLabelSelector = extractLabelSelector();
-        Map<String, IdCredentials> credentials = new HashMap<>();
+        List<VaultCredential> credentials = new ArrayList<>();
         for (SecretProperties secretItem : client.listPropertiesOfSecrets()) {
-            IdCredentials cred = mapPropertiesToCredentials(secretItem, configuredLabelSelector, client, keyVaultURL);
+            VaultCredential cred = mapPropertiesToCredentials(secretItem, configuredLabelSelector, client, keyVaultURL);
             if (cred != null) {
-                credentials.put(cred.getId(), cred);
+                credentials.add(cred);
             }
         }
         return credentials;
@@ -74,7 +79,7 @@ public final class KeyVaultCredentialsLoader {
         return itemId.substring(index + 1);
     }
 
-    private static IdCredentials mapPropertiesToCredentials(
+    private static VaultCredential mapPropertiesToCredentials(
             SecretProperties secretItem, String configuredLabelSelector, SecretClient client, String keyVaultURL
     ) {
         String id = secretItem.getId();
@@ -105,6 +110,14 @@ public final class KeyVaultCredentialsLoader {
                 scope = CredentialsScope.SYSTEM;
             }
 
+            List<String> folders;
+            try {
+                folders = FolderScope.foldersOf(tags, scope);
+            } catch (IllegalArgumentException e) {
+                LOG.log(Level.WARNING, "Skipping secret {0}: {1}", new Object[] {id, e.getMessage()});
+                return null;
+            }
+
             // initial implementation didn't require a type
             if (tags.containsKey("username") && type.equals(DEFAULT_TYPE)) {
                 type = "username";
@@ -117,10 +130,11 @@ public final class KeyVaultCredentialsLoader {
             }
             AzureKeyVaultSecretContext context = new AzureKeyVaultSecretContext(
                     scope, jenkinsID, description, secretName, tags,
-                    new KeyVaultSecretRetriever(client, id),
+                    new KeyVaultSecretRetriever(client, id, scope, folders),
                     name -> new KeyVaultSecretRetriever(client, keyVaultURL + "secrets/" + name)
             );
-            return adapter.adapt(context);
+            IdCredentials credential = adapter.adapt(context);
+            return credential == null ? null : new VaultCredential(credential, folders, secretName);
         }
         catch(Exception e){
             LOG.log(Level.WARNING, "Error retrieving secret with id " + id + " from Azure KeyVault: " + e.getMessage(), e);

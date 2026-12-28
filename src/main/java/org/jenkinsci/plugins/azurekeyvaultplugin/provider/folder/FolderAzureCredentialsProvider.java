@@ -33,6 +33,7 @@ import hudson.util.ListBoxModel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,7 +45,10 @@ import org.apache.commons.lang3.StringUtils;
 import org.jenkinsci.Symbol;
 import org.jenkinsci.plugins.azurekeyvaultplugin.AzureKeyVaultUtil;
 import org.jenkinsci.plugins.azurekeyvaultplugin.provider.BaseAzureKeyVaultCredentialsProvider;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.FolderScope;
 import org.jenkinsci.plugins.azurekeyvaultplugin.provider.KeyVaultCredentialsLoader;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.VaultCredential;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.VaultIndex;
 import org.jenkinsci.plugins.variant.OptionalExtension;
 import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
@@ -59,7 +63,7 @@ import org.springframework.security.core.Authentication;
  * Lookups walk from the requesting context up through its parent folders. When the same credential ID is
  * defined in more than one folder the nearest folder wins, matching the folder credentials provider in
  * {@code cloudbees-folder}. Secrets tagged with the {@code SYSTEM} scope are ignored, as there is no
- * Jenkins-internal context inside a folder for them to be used in.
+ * Jenkins-internal context inside a folder for them to be used in. The {@value FolderScope#TAG} tag has no effect here.
  * <p>
  * The provider is ordered before {@link org.jenkinsci.plugins.azurekeyvaultplugin.AzureCredentialsProvider}, so a
  * folder's vault also wins over the global vault when both define the same ID.
@@ -73,10 +77,10 @@ public class FolderAzureCredentialsProvider extends BaseAzureKeyVaultCredentials
      * they don't need a real Key Vault.
      */
     @VisibleForTesting
-    static BiFunction<AzureBaseCredentials, VaultKey, Map<String, IdCredentials>> vaultLoader = (credential, key) ->
+    static BiFunction<AzureBaseCredentials, VaultKey, List<VaultCredential>> vaultLoader = (credential, key) ->
             KeyVaultCredentialsLoader.load(createClient(credential, key.keyVaultURL()), key.keyVaultURL());
 
-    private final LoadingCache<VaultKey, Map<String, IdCredentials>> cache = newCacheBuilder(1000L)
+    private final LoadingCache<VaultKey, VaultIndex> cache = newCacheBuilder(1000L)
             .build(credentialsLoader(FolderAzureCredentialsProvider::fetchCredentials));
 
     /**
@@ -228,35 +232,49 @@ public class FolderAzureCredentialsProvider extends BaseAzureKeyVaultCredentials
         return credentials;
     }
 
+    /**
+     * @return the credentials of the vault configured on this folder by ID, the last listed secret wins an ID
+     */
     @NonNull
     private Map<String, IdCredentials> getVaultCredentials(@NonNull AbstractFolder<?> folder) {
+        Map<String, IdCredentials> credentials = new LinkedHashMap<>();
+        for (VaultCredential candidate : vaultOf(folder).all()) {
+            credentials.put(candidate.credential().getId(), candidate.credential());
+        }
+        return credentials;
+    }
+
+    /**
+     * @return the credentials of the vault configured on this folder, empty if none is configured or it fails to load
+     */
+    @NonNull
+    private VaultIndex vaultOf(@NonNull AbstractFolder<?> folder) {
         FolderAzureKeyVaultCredentialsProperty property = folder.getProperties()
                 .get(FolderAzureKeyVaultCredentialsProperty.class);
         if (property == null) {
-            return Collections.emptyMap();
+            return VaultIndex.EMPTY;
         }
         String keyVaultURL = KeyVaultCredentialsLoader.normalizeKeyVaultURL(property.getUrl());
         if (keyVaultURL == null || StringUtils.isBlank(property.getCredentialID())) {
-            return Collections.emptyMap();
+            return VaultIndex.EMPTY;
         }
         try {
-            Map<String, IdCredentials> credentials = cache.get(new VaultKey(folder.getFullName(), keyVaultURL, property.getCredentialID()));
-            return credentials == null ? Collections.emptyMap() : credentials;
+            return cache.get(new VaultKey(folder.getFullName(), keyVaultURL, property.getCredentialID()));
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "Error retrieving secrets from Azure KeyVault for folder " + folder.getFullName() + ": " + e.getMessage(), e);
-            return Collections.emptyMap();
+            return VaultIndex.EMPTY;
         }
     }
 
     /**
      * Failures are thrown, see {@link #credentialsLoader} for how the cache handles them.
      */
-    private static Map<String, IdCredentials> fetchCredentials(VaultKey key) {
+    private static List<VaultCredential> fetchCredentials(VaultKey key) {
         // refreshes run on a background thread, which can't see the folder without this
         try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
             AbstractFolder<?> folder = Jenkins.get().getItemByFullName(key.folderFullName(), AbstractFolder.class);
             if (folder == null) {
-                return Collections.emptyMap();
+                return List.of();
             }
             return vaultLoader.apply(resolveAzureCredential(folder, key.credentialID()), key);
         }

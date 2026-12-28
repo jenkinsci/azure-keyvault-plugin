@@ -1,7 +1,6 @@
 package org.jenkinsci.plugins.azurekeyvaultplugin;
 
 import com.cloudbees.plugins.credentials.Credentials;
-import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.CredentialsStore;
 import com.cloudbees.plugins.credentials.common.IdCredentials;
 import com.cloudbees.plugins.credentials.domains.DomainRequirement;
@@ -29,7 +28,10 @@ import jenkins.model.GlobalConfiguration;
 import jenkins.model.Jenkins;
 import org.apache.commons.lang3.StringUtils;
 import org.jenkinsci.plugins.azurekeyvaultplugin.provider.BaseAzureKeyVaultCredentialsProvider;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.FolderScope;
 import org.jenkinsci.plugins.azurekeyvaultplugin.provider.KeyVaultCredentialsLoader;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.VaultCredential;
+import org.jenkinsci.plugins.azurekeyvaultplugin.provider.VaultIndex;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.springframework.security.core.Authentication;
@@ -47,12 +49,12 @@ public class AzureCredentialsProvider extends BaseAzureKeyVaultCredentialsProvid
     @VisibleForTesting
     @Restricted(NoExternalUse.class)
     @SuppressFBWarnings(value = "MS_SHOULD_BE_FINAL", justification = "replaced in tests")
-    public static BiFunction<String, String, Map<String, IdCredentials>> vaultLoader = (credentialID, keyVaultURL) ->
+    public static BiFunction<String, String, List<VaultCredential>> vaultLoader = (credentialID, keyVaultURL) ->
             KeyVaultCredentialsLoader.load(SecretClientCache.get(credentialID, keyVaultURL), keyVaultURL);
 
     private final AzureCredentialsStore store = new AzureCredentialsStore(this);
 
-    private final LoadingCache<String, Map<String, IdCredentials>> cache = newCacheBuilder(1L)
+    private final LoadingCache<String, VaultIndex> cache = newCacheBuilder(1L)
             .build(credentialsLoader(key -> fetchCredentials()));
 
     public void refreshCredentials() {
@@ -67,7 +69,7 @@ public class AzureCredentialsProvider extends BaseAzureKeyVaultCredentialsProvid
             @NonNull Item item,
             @NonNull Authentication authentication,
             @NonNull List<DomainRequirement> domainRequirements) {
-        return getCredentialsById(id, type, item instanceof Jenkins, authentication);
+        return getCredentialsById(id, type, item, authentication);
     }
 
     @Override
@@ -78,31 +80,22 @@ public class AzureCredentialsProvider extends BaseAzureKeyVaultCredentialsProvid
             @NonNull ItemGroup<?> itemGroup,
             @NonNull Authentication authentication,
             @NonNull List<DomainRequirement> domainRequirements) {
-        return getCredentialsById(id, type, itemGroup instanceof Jenkins, authentication);
+        return getCredentialsById(id, type, itemGroup, authentication);
     }
 
-    private <C extends IdCredentials> C getCredentialsById(String id, Class<C> type, boolean contextIsJenkins, Authentication authentication) {
+    private <C extends IdCredentials> C getCredentialsById(
+            String id, Class<C> type, ModelObject context, Authentication authentication) {
         if (ACL.SYSTEM2.equals(authentication) && isLookupSupported(type)) {
             try {
-                final Map<String, IdCredentials> credentials = cache.get(CACHE_KEY);
-                if (credentials == null) {
-                    throw new IllegalStateException("Cache is not working");
-                }
-
-                IdCredentials credential = credentials.get(id);
+                IdCredentials credential = FolderScope.resolve(
+                        cache.get(CACHE_KEY).candidates(id), FolderScope.contextPath(context), context instanceof Jenkins);
                 if (credential == null) {
                     return null;
                 }
-                if (credential.getId().equals(id)) {
-                    if (CredentialsScope.SYSTEM == credential.getScope() && !(contextIsJenkins)) {
-                        LOG.log(Level.FINEST, "getCredentialById {0} has SYSTEM scope but the context is not Jenkins. Ignoring credential", credential.getId());
-                    } else if (type.isAssignableFrom(credential.getClass())) {
-                        // cast to keep generics happy even though we are assignable
-                        return type.cast(credential);
-                    } else {
-                        LOG.log(Level.FINEST, "getCredentialById {0} does not match", credential.getId());
-                    }
+                if (type.isAssignableFrom(credential.getClass())) {
+                    return type.cast(credential);
                 }
+                LOG.log(Level.FINEST, "getCredentialById {0} does not match", credential.getId());
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "Error retrieving secrets from Azure KeyVault: " + e.getMessage(), e);
                 return null;
@@ -119,24 +112,33 @@ public class AzureCredentialsProvider extends BaseAzureKeyVaultCredentialsProvid
             @Nullable ItemGroup itemGroup,
             @Nullable Authentication authentication,
             @NonNull List<DomainRequirement> domainRequirements) {
-        if (ACL.SYSTEM2.equals(authentication) && isLookupSupported(aClass)) {
+        return getCredentials(aClass, itemGroup, authentication);
+    }
+
+    @Override
+    @NonNull
+    public <C extends Credentials> List<C> getCredentialsInItem(
+            @NonNull Class<C> type,
+            @NonNull Item item,
+            @Nullable Authentication authentication,
+            @NonNull List<DomainRequirement> domainRequirements) {
+        // SYSTEM credentials are never visible to items, not even to a root job whose parent is Jenkins
+        Objects.requireNonNull(item);
+        return getCredentials(type, item, authentication);
+    }
+
+    private <C extends Credentials> List<C> getCredentials(
+            Class<C> type, @Nullable ModelObject context, @Nullable Authentication authentication) {
+        if (ACL.SYSTEM2.equals(authentication) && isLookupSupported(type)) {
             final ArrayList<C> list = new ArrayList<>();
             try {
-                Map<String, IdCredentials> credentials = cache.get(CACHE_KEY);
-                if (credentials == null) {
-                    throw new IllegalStateException("Cache is not working");
-                }
-
-                for (IdCredentials credential : credentials.values()) {
-                    if (aClass.isAssignableFrom(credential.getClass())) {
-                        if (CredentialsScope.SYSTEM == credential.getScope() && !(itemGroup instanceof Jenkins)) {
-                            LOG.log(Level.FINEST, "getCredentials {0} has SYSTEM scope but the context is not Jenkins. Ignoring credential", credential.getId());
-                        } else if (aClass.isAssignableFrom(credential.getClass())) {
-                            // cast to keep generics happy even though we are assignable
-                            list.add(aClass.cast(credential));
-                        } else {
-                            LOG.log(Level.FINEST, "getCredentials {0} does not match", credential.getId());
-                        }
+                Map<String, IdCredentials> visible = FolderScope.visibleIn(
+                        cache.get(CACHE_KEY), FolderScope.contextPath(context), context instanceof Jenkins);
+                for (IdCredentials credential : visible.values()) {
+                    if (type.isAssignableFrom(credential.getClass())) {
+                        list.add(type.cast(credential));
+                    } else {
+                        LOG.log(Level.FINEST, "getCredentials {0} does not match", credential.getId());
                     }
                 }
             } catch (RuntimeException e) {
@@ -149,33 +151,24 @@ public class AzureCredentialsProvider extends BaseAzureKeyVaultCredentialsProvid
         return Collections.emptyList();
     }
 
-    @Override
-    @NonNull
-    public <C extends Credentials> List<C> getCredentialsInItem(
-            @NonNull Class<C> type,
-            @NonNull Item item,
-            @Nullable Authentication authentication,
-            @NonNull List<DomainRequirement> domainRequirements) {
-        // scoping to Items is not supported so using null to not expose SYSTEM credentials to Items.
-        Objects.requireNonNull(item);
-        return getCredentialsInItemGroup(type, null, authentication, domainRequirements);
-    }
-
-    private static Map<String, IdCredentials> fetchCredentials() {
+    private static List<VaultCredential> fetchCredentials() {
         AzureKeyVaultGlobalConfiguration azureKeyVaultGlobalConfiguration = GlobalConfiguration.all()
                 .get(AzureKeyVaultGlobalConfiguration.class);
         if (azureKeyVaultGlobalConfiguration == null) {
-            return Collections.emptyMap();
+            return List.of();
         }
         String credentialID = azureKeyVaultGlobalConfiguration.getCredentialID();
         if (StringUtils.isEmpty(credentialID)) {
-            return Collections.emptyMap();
+            return List.of();
         }
         String keyVaultURL = KeyVaultCredentialsLoader.normalizeKeyVaultURL(azureKeyVaultGlobalConfiguration.getKeyVaultURL());
         if (keyVaultURL == null) {
-            return Collections.emptyMap();
+            return List.of();
         }
-        return vaultLoader.apply(credentialID, keyVaultURL);
+        List<VaultCredential> credentials = vaultLoader.apply(credentialID, keyVaultURL);
+        // only the global vault applies the tag, so only its ties are resolved by secret name
+        FolderScope.warnAboutTies(VaultIndex.of(credentials));
+        return credentials;
     }
 
     @Override

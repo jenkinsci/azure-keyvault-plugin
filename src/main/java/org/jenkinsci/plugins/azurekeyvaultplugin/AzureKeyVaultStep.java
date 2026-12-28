@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 import javax.security.auth.login.CredentialNotFoundException;
 import jenkins.YesNoMaybe;
 import org.apache.commons.lang3.StringUtils;
@@ -41,7 +42,7 @@ import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
 import static org.apache.commons.lang3.ObjectUtils.firstNonNull;
 import static org.jenkinsci.plugins.azurekeyvaultplugin.AzureKeyVaultCredentialRetriever.getCredentialById;
-import static org.jenkinsci.plugins.azurekeyvaultplugin.AzureKeyVaultCredentialRetriever.getSecretBundle;
+import static org.jenkinsci.plugins.azurekeyvaultplugin.AzureKeyVaultCredentialRetriever.requireAvailableTo;
 
 public class AzureKeyVaultStep extends Step {
 
@@ -139,6 +140,9 @@ public class AzureKeyVaultStep extends Step {
 
         private static final long serialVersionUID = 1L;
 
+        static BiFunction<SecretClient, AzureKeyVaultSecret, KeyVaultSecret> secretFetcher =
+                AzureKeyVaultCredentialRetriever::getSecretBundle;
+
         private boolean isLegacyAuth() {
             return StringUtils.isNotEmpty(applicationId) && StringUtils.isNotEmpty(applicationSecret) && StringUtils.isNotEmpty(tenantId);
         }
@@ -167,7 +171,7 @@ public class AzureKeyVaultStep extends Step {
             Run<?,?> run = context.get(Run.class);
             TokenCredential credential = getCredential(run);
 
-            Map<String, String> secrets = getSecretsMap(credential, keyVaultURL, azureKeyVaultSecrets);
+            Map<String, String> secrets = getSecretsMap(credential, keyVaultURL, azureKeyVaultSecrets, run.getParent());
 
             invoker.withContexts(
                     EnvironmentExpander.merge(context.get(EnvironmentExpander.class), new AzureKeyVaultEnvironmentExpander(secrets)),
@@ -180,11 +184,23 @@ public class AzureKeyVaultStep extends Step {
             return false;
         }
 
-        private KeyVaultSecret getSecret(SecretClient client, AzureKeyVaultSecret secret) {
-            return getSecretBundle(client, secret);
+        private KeyVaultSecret getSecret(SecretClient client, AzureKeyVaultSecret secret, Item job) {
+            KeyVaultSecret bundle = secretFetcher.apply(client, secret);
+            if (bundle != null) {
+                requireAvailableTo(bundle, job);
+                if (StringUtils.isNotEmpty(secret.getVersion())) {
+                    // Tags belong to each version. The latest version holds the current folder policy,
+                    // so an old untagged version must not bypass it.
+                    KeyVaultSecret latest = secretFetcher.apply(client,
+                            new AzureKeyVaultSecret(secret.getSecretType(), secret.getName(), secret.getEnvVariable()));
+                    requireAvailableTo(requireNonNull(latest, "latest version of " + secret.getName()), job);
+                }
+            }
+            return bundle;
         }
 
-        private Map<String, String> getSecretsMap(TokenCredential credential, String keyVaultURL, List<AzureKeyVaultSecret> azureKeyVaultSecrets) {
+        private Map<String, String> getSecretsMap(
+                TokenCredential credential, String keyVaultURL, List<AzureKeyVaultSecret> azureKeyVaultSecrets, Item job) {
             if (azureKeyVaultSecrets == null || azureKeyVaultSecrets.isEmpty()) {
                 return Collections.emptyMap();
             }
@@ -194,7 +210,7 @@ public class AzureKeyVaultStep extends Step {
 
             for (AzureKeyVaultSecret secret : azureKeyVaultSecrets) {
                 if (secret.isPassword()) {
-                    KeyVaultSecret bundle = getSecret(client, secret);
+                    KeyVaultSecret bundle = getSecret(client, secret, job);
                     if (bundle != null) {
                         secrets.put(secret.getEnvVariable(), bundle.getValue());
                     } else {
@@ -207,7 +223,7 @@ public class AzureKeyVaultStep extends Step {
                         );
                     }
                 } else if (secret.isCertificate()) {
-                    KeyVaultSecret bundle = getSecret(client, secret);
+                    KeyVaultSecret bundle = getSecret(client, secret, job);
                     if (bundle != null) {
                         try {
                             FilePath filePath = requireNonNull(getContext().get(FilePath.class), "A certificate requires a `node`");
